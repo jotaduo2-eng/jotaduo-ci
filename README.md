@@ -27,3 +27,7 @@ A chave do App fica no secret `CI_APP_PRIVATE_KEY` do environment `ci`, usado s�
 O artefato e os logs são públicos: o artefato com o código de `packages/` fica baixável por um dia, e uma falha de typecheck ou lint imprime trechos do código. A suíte `overlays` precisa do histórico Git e roda no repositório privado.
 
 O cache do Actions é gravado só pelo `prepare`, mas qualquer job tem as credenciais de execução para gravar nele: os testes só devem rodar código de pull requests do próprio repositório privado, que é o que a chave de deploy garante.
+
+## Piloto de inferência em CPU
+
+[Execução, casos de uso e resultados do GPT-OSS 20B no GitHub Actions](docs/piloto-gpt-oss-20b.md)
