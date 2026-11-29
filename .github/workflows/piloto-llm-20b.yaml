@@ -1,0 +1,62 @@
+name: Piloto GPT-OSS 20B em CPU
+on:
+  push:
+    branches: [codex/piloto-cache-llm]
+    paths: [.github/workflows/piloto-llm-20b.yaml]
+permissions: {}
+jobs:
+  cpu:
+    runs-on: ubuntu-latest
+    timeout-minutes: 16
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Restore llama.cpp binary cache
+        id: binary
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830
+        with:
+          path: ${{ runner.temp }}/llama-b12843
+          key: llm-pilot-llama-Linux-x64-b12843
+      - name: Install checked CPU binary
+        if: steps.binary.outputs.cache-hit != 'true'
+        run: |
+          mkdir -p "$RUNNER_TEMP/llama-b12843"
+          curl -fsSL --retry 2 -o "$RUNNER_TEMP/llama.tar.gz" https://github.com/ggml-org/llama.cpp/releases/download/b12843/llama-b12843-bin-ubuntu-x64.tar.gz
+          echo "742c6c06c363a6f58812d3bef9862a98d3c204ee167cc22edfaa9b1b9e9d386f  $RUNNER_TEMP/llama.tar.gz" | sha256sum -c
+          tar -xzf "$RUNNER_TEMP/llama.tar.gz" -C "$RUNNER_TEMP/llama-b12843"
+      - name: Download and verify public weights
+        run: |
+          free -m
+          df -h "$RUNNER_TEMP"
+          available=$(df -PB1 "$RUNNER_TEMP" | awk 'NR == 2 {print $4}')
+          test "$available" -gt 12600000000
+          curl --fail --location --silent --show-error --retry 2 --max-time 420 \
+            --write-out 'download_s=%{time_total} bytes=%{size_download}\n' \
+            -o "$RUNNER_TEMP/gpt-oss.gguf" \
+            https://huggingface.co/ggml-org/gpt-oss-20b-GGUF/resolve/41e8a94d15d62070b36cf4553a0250717ecf46b8/gpt-oss-20b-MXFP4.gguf
+          echo "27cd6c432c7672cb812a92f611cf3ba7bbc35928262bb1e1253ff4ee6ae35901  $RUNNER_TEMP/gpt-oss.gguf" | sha256sum -c
+      - name: Measure three requests in one process
+        run: |
+          server=$(find "$RUNNER_TEMP/llama-b12843" -type f -name llama-server -print -quit)
+          test -n "$server"
+          export LD_LIBRARY_PATH="$(dirname "$server")"
+          log="$RUNNER_TEMP/llama-pilot.log"
+          started=$(date +%s)
+          "$server" -m "$RUNNER_TEMP/gpt-oss.gguf" --host 127.0.0.1 --port 18080 --ctx-size 512 --threads 4 --n-gpu-layers 0 --parallel 1 > "$log" 2>&1 &
+          pid=$!
+          trap 'kill "$pid" 2>/dev/null || true; tail -n 35 "$log"' EXIT
+          for attempt in {1..90}; do
+            kill -0 "$pid"
+            if curl -fsS http://127.0.0.1:18080/health >/dev/null 2>&1; then break; fi
+            sleep 2
+          done
+          curl -fsS http://127.0.0.1:18080/health
+          echo "ready_s=$(($(date +%s) - started))"
+          for request in 1 2 3; do
+            curl --fail-with-body -sS --max-time 90 http://127.0.0.1:18080/completion \
+              -H 'Content-Type: application/json' \
+              -d '{"prompt":"A triangle has three sides. A square has","n_predict":8,"temperature":0,"ignore_eos":true,"cache_prompt":false}' |
+              jq -e -c '{predicted_n: .timings.predicted_n, predicted_per_second: .timings.predicted_per_second, predicted_ms: .timings.predicted_ms} | select(.predicted_n == 8)'
+          done
+          awk '/VmHWM:/ { print "peak_rss_kb=" $2 }' "/proc/$pid/status"
