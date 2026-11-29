@@ -59,11 +59,11 @@ jobs:
           from urllib.error import URLError
           from urllib.request import Request, urlopen
 
-          endpoint = "http://127.0.0.1:18080/v1/chat/completions"
+          endpoint = "http://127.0.0.1:18080/completion"
+          grammar = 'root ::= "preco" | "confirmar-agendamento" | "urgencia" | "outro"'
           instructions = (
-              "Reasoning: low. Classifique somente a mensagem atual. Use preco para perguntas de valor, "
-              "confirmar-agendamento para verificar se uma consulta foi marcada, urgencia para urgência explícita "
-              "e outro para demais casos. Responda só com o rótulo exato."
+              "Classifique a frase. preco: pergunta de valor; confirmar-agendamento: saber se uma consulta foi marcada; "
+              "urgencia: urgência explícita; outro: demais casos, inclusive pedido de atendimento humano."
           )
           cases = [
               ("preco", "Quanto fica a avaliação inicial?", "preco"),
@@ -72,14 +72,13 @@ jobs:
           ]
           correct = 0
           for name, message, expected in cases:
-              payload = {"messages": [{"role": "system", "content": instructions}, {"role": "user", "content": message}],
-                         "temperature": 0, "max_tokens": 96}
+              prompt = f"<|start|>user<|message|>{instructions}\nMensagem: {message}<|end|><|start|>assistant<|channel|>final<|message|>"
+              payload = {"prompt": prompt, "grammar": grammar, "temperature": 0, "n_predict": 16, "cache_prompt": False}
               request = Request(endpoint, json.dumps(payload).encode(), {"Content-Type": "application/json"})
               start = perf_counter()
               try:
                   with urlopen(request, timeout=13) as response:
-                      result = json.load(response)["choices"][0]["message"]
-                  label = (result.get("content") or "").strip()
+                      label = json.load(response)["content"].strip()
               except (URLError, TimeoutError):
                   label = ""
               seconds = round(perf_counter() - start, 3)
