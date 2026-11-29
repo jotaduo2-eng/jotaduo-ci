@@ -1,4 +1,4 @@
-name: Piloto de cache de modelo em CPU
+name: Comparação de topologias de inferência em CPU
 on:
   push:
     branches: [codex/piloto-cache-llm]
@@ -6,6 +6,15 @@ on:
 permissions: {}
 jobs:
   cpu:
+    name: ${{ matrix.mode }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {mode: isolado-1, requests: 1}
+          - {mode: isolado-2, requests: 1}
+          - {mode: isolado-3, requests: 1}
+          - {mode: processo-quente, requests: 3}
     runs-on: ubuntu-latest
     timeout-minutes: 10
     env:
@@ -17,36 +26,71 @@ jobs:
           python-version: '3.11'
       - name: Restore model cache
         id: model
-        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830
+        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830
         with:
           path: ~/.cache/huggingface/hub
           key: llm-smoke-v1-${{ runner.os }}-${{ env.MODEL_REV }}
+          fail-on-cache-miss: true
       - name: Install CPU dependencies
         run: |
           python -m pip install --disable-pip-version-check torch==2.6.0 --index-url https://download.pytorch.org/whl/cpu
           python -m pip install --disable-pip-version-check transformers==4.49.0
-      - name: Generate eight tokens
+      - name: Measure local HTTP inference
         env:
-          CACHE_HIT: ${{ steps.model.outputs.cache-hit }}
+          REQUESTS: ${{ matrix.requests }}
+          MODE: ${{ matrix.mode }}
+          HF_HUB_OFFLINE: '1'
         run: |
-          if [ "$CACHE_HIT" = true ]; then export HF_HUB_OFFLINE=1; fi
           python - <<'PY'
+          from http.server import BaseHTTPRequestHandler, HTTPServer
+          import json
           import os
+          from threading import Thread
           from time import perf_counter
+          from urllib.request import urlopen
+
+          started = perf_counter()
           import torch
           from transformers import AutoModelForCausalLM, AutoTokenizer
 
           torch.set_num_threads(1)
-          started = perf_counter()
-          cached = os.environ["CACHE_HIT"] == "true"
-          options = dict(revision=os.environ["MODEL_REV"], local_files_only=cached, trust_remote_code=False)
+          imports_done = perf_counter()
+          options = dict(revision=os.environ["MODEL_REV"], local_files_only=True, trust_remote_code=False)
           tokenizer = AutoTokenizer.from_pretrained(os.environ["MODEL_ID"], **options)
           model = AutoModelForCausalLM.from_pretrained(os.environ["MODEL_ID"], use_safetensors=True, **options).eval()
           inputs = tokenizer("JotaDuo CI smoke test", return_tensors="pt")
           loaded = perf_counter()
-          with torch.inference_mode():
-              result = model.generate(**inputs, do_sample=False, min_new_tokens=8, max_new_tokens=8, pad_token_id=tokenizer.eos_token_id)
-          tokens = result.shape[-1] - inputs["input_ids"].shape[-1]
-          assert tokens == 8, tokens
-          print(f"cache_hit={cached} parameters={model.num_parameters()} tokens={tokens} load_s={loaded-started:.3f} generate_s={perf_counter()-loaded:.3f}")
+
+          class Handler(BaseHTTPRequestHandler):
+              def do_POST(self):
+                  with torch.inference_mode():
+                      result = model.generate(**inputs, do_sample=False, min_new_tokens=8, max_new_tokens=8, pad_token_id=tokenizer.eos_token_id)
+                  tokens = result[0, inputs["input_ids"].shape[-1]:].tolist()
+                  body = json.dumps(tokens).encode()
+                  self.send_response(200)
+                  self.send_header("Content-Length", str(len(body)))
+                  self.end_headers()
+                  self.wfile.write(body)
+
+          with HTTPServer(("127.0.0.1", 0), Handler) as server:
+              thread = Thread(target=server.serve_forever, daemon=True)
+              thread.start()
+              ready = perf_counter()
+              latencies_ms = []
+              try:
+                  for _ in range(int(os.environ["REQUESTS"])):
+                      before = perf_counter()
+                      with urlopen(f"http://127.0.0.1:{server.server_port}/generate", data=b"", timeout=10) as response:
+                          tokens = json.load(response)
+                      latencies_ms.append(round((perf_counter() - before) * 1000, 2))
+                      assert len(tokens) == 8
+                      if len(latencies_ms) > 1:
+                          assert tokens == expected
+                      expected = tokens
+              finally:
+                  server.shutdown()
+                  thread.join()
+          print("LLM_BENCH " + json.dumps(dict(mode=os.environ["MODE"], parameters=model.num_parameters(),
+                imports_s=round(imports_done-started, 3), load_s=round(loaded-imports_done, 3),
+                ready_s=round(ready-started, 3), latencies_ms=latencies_ms, tokens=expected)))
           PY
