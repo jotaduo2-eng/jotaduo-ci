@@ -83,6 +83,24 @@ O modelo pode preparar uma primeira leitura de issues e PRs. Para esse uso, adap
 
 Esses casos são exemplos para avaliação. O resultado de 3/3 do Atendimento mede somente classificação de intenções. Precisão dos achados, falsos positivos e latência na revisão de código ainda precisam ser medidos.
 
+### Como medir qualidade e latência
+
+1. **Prepare um gabarito antes de rodar.** Para cada issue, registre a categoria e as informações que deveriam ser pedidas. Para cada trecho de PR, registre o comportamento esperado, as regressões conhecidas com arquivo e linha e os trechos sem defeito intencional. Use IDs estáveis e inclua exemplos com contexto insuficiente.
+2. **Adapte a chamada do piloto.** No passo `Test synthetic attendance labels`, mantenha o servidor e a chamada de aquecimento. Para a avaliação, substitua a lista `cases`, o prompt e o esquema de resposta pelo contrato de triagem ou revisão. Defina antes o prazo por chamada e o limite de saída de cada tarefa. Registre a versão do modelo, o runner, o prompt, os limites e a revisão dos casos para repetir a comparação.
+3. **Compare cada saída com o gabarito.** Uma regressão só conta como detectada quando o achado aponta o trecho certo e explica o efeito observável. Conte cada regressão uma vez. Registre separadamente JSON inválido, timeout, falta de contexto indevida e achados que o trecho não sustenta.
+
+| Métrica | Como calcular |
+| --- | --- |
+| Acerto na triagem | Issues com categoria e informações faltantes corretas ÷ total de issues. |
+| Precisão dos achados | Achados confirmados ÷ total de achados distintos emitidos. |
+| Cobertura de regressões | Regressões do gabarito detectadas ÷ total de regressões do gabarito. |
+| Falso positivo em trechos limpos | Trechos limpos com pelo menos um achado indevido ÷ total de trechos limpos. |
+| Latência | Registre os segundos por chamada após o aquecimento e a proporção que terminou dentro do prazo. Em amostras pequenas, publique os tempos individuais. Com amostra maior, reporte também p50 e p95 e informe o tamanho da amostra. |
+
+Reporte contagens junto com as porcentagens. Por exemplo, se o modelo detectou três das quatro regressões e emitiu dois achados indevidos, a cobertura é 3/4 e a precisão é 3/5. Marque a métrica como indisponível quando o denominador for zero. Informe separadamente o tempo de download, partida e primeira chamada, como no teste do Atendimento.
+
+Compare configurações com o mesmo gabarito e os mesmos limites de aceitação. Se testar um contexto maior ou um prazo diferente, registre essa mudança junto com o resultado. Os limites e o desempenho da revisão ainda precisam ser validados no runner.
+
 ## Resultados e limites
 
 | Frase sintética | Rótulo obtido | Tempo após aquecimento |
