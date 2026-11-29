@@ -43,7 +43,7 @@ jobs:
           export LD_LIBRARY_PATH="$(dirname "$server")"
           log="$RUNNER_TEMP/llama-pilot.log"
           started=$(date +%s)
-          "$server" -m "$RUNNER_TEMP/gpt-oss.gguf" --host 127.0.0.1 --port 18080 --ctx-size 512 --threads 4 --n-gpu-layers 0 --parallel 1 > "$log" 2>&1 &
+          "$server" -m "$RUNNER_TEMP/gpt-oss.gguf" --host 127.0.0.1 --port 18080 --ctx-size 512 --threads 4 --n-gpu-layers 0 --parallel 1 --reasoning-effort low --reasoning-budget 16 > "$log" 2>&1 &
           pid=$!
           trap 'kill "$pid" 2>/dev/null || true; tail -n 35 "$log"' EXIT
           for attempt in {1..90}; do
@@ -59,32 +59,59 @@ jobs:
           from urllib.error import URLError
           from urllib.request import Request, urlopen
 
-          endpoint = "http://127.0.0.1:18080/completion"
-          grammar = 'root ::= "preco" | "confirmar-agendamento" | "urgencia" | "outro"'
+          endpoint = "http://127.0.0.1:18080/v1/chat/completions"
+          labels = ["preco", "confirmar-agendamento", "urgencia", "outro"]
+          schema = {
+              "type": "object",
+              "properties": {"intent": {"type": "string", "enum": labels}},
+              "required": ["intent"],
+              "additionalProperties": False,
+          }
           instructions = (
-              "Classifique a frase. preco: pergunta de valor; confirmar-agendamento: saber se uma consulta foi marcada; "
-              "urgencia: urgência explícita; outro: demais casos, inclusive pedido de atendimento humano."
+              "Classifique a mensagem em português. Use preco se pergunta o valor; "
+              "confirmar-agendamento se pergunta se a consulta já foi marcada; "
+              "urgencia se descreve uma urgência explícita; outro nos demais casos, "
+              "inclusive quando pede para falar com uma pessoa. Responda em JSON com a chave intent."
           )
           cases = [
               ("preco", "Quanto fica a avaliação inicial?", "preco"),
               ("agenda", "Minha consulta já está marcada?", "confirmar-agendamento"),
               ("humano", "Quero falar com uma pessoa.", "outro"),
           ]
-          correct = 0
-          for name, message, expected in cases:
-              prompt = f"<|start|>user<|message|>{instructions}\nMensagem: {message}<|end|><|start|>assistant<|channel|>final<|message|>"
-              payload = {"prompt": prompt, "grammar": grammar, "temperature": 0, "n_predict": 16, "cache_prompt": False}
+
+          def classify(message, timeout):
+              payload = {
+                  "messages": [
+                      {"role": "developer", "content": instructions},
+                      {"role": "user", "content": message},
+                  ],
+                  "response_format": {"type": "json_schema", "schema": schema},
+                  "temperature": 0,
+                  "max_tokens": 64,
+              }
               request = Request(endpoint, json.dumps(payload).encode(), {"Content-Type": "application/json"})
               start = perf_counter()
+              error = ""
+              label = None
               try:
-                  with urlopen(request, timeout=13) as response:
-                      label = json.load(response)["content"].strip()
-              except (URLError, TimeoutError):
-                  label = ""
-              seconds = round(perf_counter() - start, 3)
+                  with urlopen(request, timeout=timeout) as response:
+                      result = json.load(response)["choices"][0]["message"]["content"]
+                      label = json.loads(result)["intent"]
+              except (URLError, TimeoutError, ValueError, KeyError, IndexError, TypeError) as exc:
+                  error = type(exc).__name__
+                  if isinstance(getattr(exc, "code", None), int):
+                      error += f"_{exc.code}"
+              return label, round(perf_counter() - start, 3), error
+
+          label, seconds, error = classify("Bom dia!", 45)
+          print("APP_LLM " + json.dumps(dict(case="aquecimento", label=label, seconds=seconds, error=error)), flush=True)
+
+          correct = 0
+          for name, message, expected in cases:
+              label, seconds, error = classify(message, 13)
               passed = label == expected and seconds < 13
               correct += passed
-              print("APP_LLM " + json.dumps(dict(case=name, expected=expected, label=label, seconds=seconds, passed=passed)), flush=True)
+              print("APP_LLM " + json.dumps(dict(case=name, expected=expected, label=label, seconds=seconds, passed=passed, error=error)), flush=True)
           print(f"APP_LLM total={correct}/{len(cases)}", flush=True)
           if correct != len(cases):
               raise SystemExit(1)
