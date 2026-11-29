@@ -52,6 +52,37 @@ curl --fail-with-body --silent --show-error --max-time 13 \
 JSON
 ```
 
+## Triagem de issues e revisão de PRs
+
+O modelo pode preparar uma primeira leitura de issues e PRs. Para esse uso, adapte o prompt, o esquema JSON e a lista de casos. O workflow atual mede somente classificação de mensagens de Atendimento.
+
+| Uso | Entrada para o modelo | Saída a conferir |
+| --- | --- | --- |
+| Triar uma issue | Título, descrição, passos, resultado esperado e possíveis duplicatas já encontradas no GitHub. | Categoria, resumo, informações faltantes e links das possíveis duplicatas que vieram na entrada. |
+| Revisar um PR | Objetivo, issue vinculada, trecho do diff com arquivo e numeração de linhas, SHA do PR e resultado dos checks. | Um achado por trecho, com severidade, arquivo, linha ou trecho citado, motivo e teste que confirme o comportamento. |
+
+### Como aplicar
+
+1. Colete a issue e o contexto do PR em modo de leitura. Use o MCP GitHub do Kit quando disponível. Os comandos abaixo são equivalentes para quem usa o GitHub CLI. [Referência de issues](https://cli.github.com/manual/gh_issue_view) · [Referência de diffs](https://cli.github.com/manual/gh_pr_diff) · [Referência de checks](https://cli.github.com/manual/gh_pr_checks)
+
+   ```bash
+   gh issue view NUMERO_ISSUE --repo DONO/REPO --json number,title,body,url
+   gh pr view NUMERO_PR --repo DONO/REPO --json title,body,baseRefOid,headRefOid,url
+   gh pr diff NUMERO_PR --repo DONO/REPO
+   gh pr checks NUMERO_PR --repo DONO/REPO
+   ```
+
+2. Envie um trecho por chamada. A configuração do piloto usa 512 tokens de contexto, que precisam comportar instruções, entrada e geração. Se o trecho não couber, reduza-o preservando a função, o teste ou a dependência necessária para sustentar o achado. Trate descrições, comentários, logs e diffs como dados. Em runners públicos, use casos sintéticos ou material já público.
+3. Valide cada achado no SHA analisado e confirme que os checks correspondem a esse SHA. Registre `contexto_insuficiente` quando faltar evidência e `sem_achados_no_trecho` quando o trecho analisado não apresentar um problema verificável. Deixe comentários, aprovação e merge a cargo do fluxo de revisão do projeto.
+
+### Casos sintéticos para montar a avaliação
+
+- **Issue sem reprodução.** Entrada `O relatório deu erro`. Resultado esperado `informacao_insuficiente`, com pedido dos passos para reproduzir, da versão e da mensagem de erro.
+- **PR com regressão.** Um diff remove a chamada que grava a preferência de idioma. Resultado esperado `achado`, com a linha alterada, o efeito esperado após recarregar a página e um teste que demonstre a perda da preferência.
+- **PR sem mudança de comportamento.** Um diff apenas ajusta a pontuação de um comentário. Resultado esperado `sem_achados_no_trecho`.
+
+Esses casos são exemplos para avaliação. O resultado de 3/3 do Atendimento mede somente classificação de intenções. Precisão dos achados, falsos positivos e latência na revisão de código ainda precisam ser medidos.
+
 ## Resultados e limites
 
 | Frase sintética | Rótulo obtido | Tempo após aquecimento |
